@@ -1,4 +1,4 @@
-# magpie-maas-sukiyra
+# DTMaaS · Sukiyra
 
 由 **sukiyra** 维护的蚂蚁数科 **DTMaaS**（[maas.antdigital.com](https://maas.antdigital.com)）Magpie 供应商插件。
 
@@ -24,7 +24,7 @@
 - <https://usemagpie.ai/p/github/sukiyra/magpie-maas>
 - GitHub：<https://github.com/sukiyra/magpie-maas>
 
-在 Magpie「扩展 → 插件 → 发现」搜索 `DTMaaS` 或 `Sukiyra`，也可以直接运行：
+打开分享页，点「Open in magpie」，确认发布者为 **sukiyra** 后点「安装」。也可以在 Magpie「扩展 → 插件 → 发现」搜索 `Sukiyra`，或直接运行：
 
 ```powershell
 magpie plugin add github:sukiyra/magpie-maas
@@ -32,6 +32,8 @@ magpie plugin add github:sukiyra/magpie-maas
 
 从源码目录安装时运行 `magpie plugin add .`。装好后插件列表显示「DTMaaS · Sukiyra」，
 到 Magpie「模型 → 供应商」里选择「蚂蚁数科 DTMaaS」并登录。
+
+每个人都要使用自己的 DTMaaS 账号。API Key 和浏览器登录产生的会话由运行 Magpie 的主机保存在 `~/.config/magpie/plugin-auth.json`。分享插件时只发上面的链接，不要发送这个文件或带有 `state` 的登录地址。如果已安装原版，可在「插件 → 已安装」中将 `dtmaas` 切换为本插件。
 
 ## 登录（两种方式）
 
@@ -44,7 +46,7 @@ magpie plugin add github:sukiyra/magpie-maas
 
 `auth.usage` 的控制台接口是 Cookie 登录态（AntCloud IAM）。选「**浏览器登录（在当前电脑的浏览器打开）**」这个登录方式。
 
-云端 Magpie 跑在 Linux 服务器上，不能也不该在服务器上启动 Chrome。流程是：
+浏览器始终在你使用的电脑上打开，登录结果回传到你使用的 Magpie 实例。
 
 1. 按提示填一次 DTMaaS API Key（和 API Key 登录用同一个 Key，成功后合并到同一个账号）。
 2. Magpie 在**你当前电脑的浏览器**打开插件提供的 `/__maas_login/start?state=…` 页面；
@@ -55,7 +57,7 @@ magpie plugin add github:sukiyra/magpie-maas
 4. 你在这个无痕窗口里正常登录。登录成功后助手通过 Chrome DevTools Protocol 自动读取：
    - `Network.getCookies` → 控制台会话 Cookie（含 HttpOnly）
    - `localStorage['dtmaas_user_info']` → `tenantId`（缺省回退 `userId`）
-5. 助手把 `{tenantId, cookie, email}` POST 回云端 Magpie 的 `/__maas_login/result`；插件的 `callback()`
+5. 助手把 `{tenantId, cookie, email}` POST 回发起登录的 Magpie 的 `/__maas_login/result`；插件的 `callback()`
    用 `credit/plan/overview` 验证后写入账号 metadata（`consoleCookie` / `tenantId`），返回 `accountId: tenantId`
    （Magpie 按 accountId 匹配账号，避免多个账号/重新登录时串号）。`auth.usage` 马上显示 **Credits 剩余**。
    无痕窗口自动关闭，**不需要手输验证码或粘贴 Cookie**。
@@ -75,15 +77,16 @@ Windows 本机 Magpie 会在第一次点「浏览器登录」时自动启动登�
 node client-helper/maas-login-helper.mjs
 ```
 
-- 不接受公网连接；CORS 只允许 Magpie 页面来源
+- 默认只允许本机页面发起登录，回传地址必须与发起页面同源。助手不跟随回传重定向。
 - 日志：`%TEMP%\magpie-maas-login-helper.log`
 - 误关专用无痕窗口后，可以直接点 Magpie 里的「重新打开」或网页上的「重试」，不用重新填写 API Key
 - 云端 Magpie 的登录页面会自动连它，不需要手动刷新或粘贴任何内容
 
 #### 本机与云端部署
 
-- 本机 Magpie 默认直接使用 `http://127.0.0.1:17842/__maas_login/start`，不需要 nginx
+- 本机 Magpie 默认直接使用 `http://127.0.0.1:17842/__maas_login/start`，端口占用时自动改用空闲端口，不需要 nginx。请使用每次登录新生成的链接。
 - 云端 Magpie 设置环境变量 `MAGPIE_PUBLIC_URL=https://<你的域名>:<端口>`，插件用它生成 `/__maas_login/start?state=…` 链接
+- 仅在使用自己信任的云端 Magpie 时，在用户电脑上为助手设置 `MAGPIE_MAAS_ALLOWED_ORIGINS`，填入同一 HTTPS 来源（不含路径或结尾斜杠），然后重启助手。云端主机会收到并保存你的控制台会话。
 - 云端 nginx 把 `/__maas_login/` 反代到插件在 `127.0.0.1:17842` 上开的登录中转服务（GET `/__maas_login/start`、POST `/__maas_login/result`）
 - `MAGPIE_MAAS_RESULT_PORT` 可改结果服务端口（默认 17842）
 - 若只是用模型，选「DTMaaS API Key」方式直接填 Key 即可；浏览器登录只是多显示 Credits 余额。

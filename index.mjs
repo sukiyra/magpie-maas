@@ -16,6 +16,7 @@
 
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
+import { once } from "node:events"
 import { existsSync, mkdirSync } from "node:fs"
 import { createServer as createHttpServer } from "node:http"
 import { homedir, tmpdir } from "node:os"
@@ -28,7 +29,7 @@ const API_BASE = "https://maas-api.antdigital.com/v1"
 const OPENAI_MODELS_URL = "https://maas-api.antdigital.com/compatible-mode/v1/models"
 const CONSOLE_BASE = "https://maas.antdigital.com"
 const FREE_MODELS_URL = "https://maas.antdigital.com/api/v1/model-service/public/page-list"
-const UA = "magpie-maas-sukiyra/0.2.0"
+const UA = "magpie-maas-sukiyra/0.2.1"
 const TIMEOUT_MS = 20000
 
 const ICON = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMTExODI3Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGY0NmU1Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9InVybCgjZykiLz48cGF0aCBkPSJNNDAgMjFjLTMtMy04LTQtMTItMi01IDItNyA4LTQgMTIgMiAzIDYgNCAxMCA1IDQgMSA2IDMgNiA2IDAgNC01IDctMTAgNi00LTEtNi0zLTgtNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjQ3IiBjeT0iMTciIHI9IjQiIGZpbGw9IiMzOGJkZjgiLz48L3N2Zz4="
@@ -529,12 +530,12 @@ async function browserLoginAuthorize(inputs) {
 const CLIENT_LOGIN_RESULT_PORT = Number(process.env.MAGPIE_MAAS_RESULT_PORT || 17842)
 const CLIENT_LOGIN_HELPER_PORT = Number(process.env.MAGPIE_MAAS_HELPER_PORT || 37841)
 const pendingClientLogins = new Map()
-let clientLoginServer = null
+let clientLoginServerPromise = null
 
-function publicLoginBase() {
+function publicLoginBase(port = CLIENT_LOGIN_RESULT_PORT) {
   const configured = String(process.env.MAGPIE_PUBLIC_URL || "").trim()
   if (configured) return configured.replace(/\/+$/, "")
-  return `http://127.0.0.1:${CLIENT_LOGIN_RESULT_PORT}`
+  return `http://127.0.0.1:${port}`
 }
 
 function isLoopbackBase(value) {
@@ -615,8 +616,7 @@ function deliverClientLoginResult(data) {
   return true
 }
 
-function startClientLoginServer() {
-  if (clientLoginServer) return clientLoginServer
+async function startClientLoginServer(port = CLIENT_LOGIN_RESULT_PORT) {
   const server = createHttpServer((req, res) => {
     const u = new URL(req.url || "/", "http://127.0.0.1")
     if (req.method === "GET" && u.pathname === "/__maas_login/start") {
@@ -648,15 +648,16 @@ function startClientLoginServer() {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" })
     res.end("not found")
   })
-  server.on("error", (err) => {
-    console.error(`magpie-maas login result server: ${err.message}`)
-    if (clientLoginServer === server) clientLoginServer = null
-  })
-  server.listen(CLIENT_LOGIN_RESULT_PORT, "127.0.0.1", () => {
-    console.error(`magpie-maas login result server listening on 127.0.0.1:${CLIENT_LOGIN_RESULT_PORT}`)
-  })
+  try {
+    server.listen(port, "127.0.0.1")
+    await once(server, "listening")
+  } catch (err) {
+    if (port && err.code === "EADDRINUSE" && !process.env.MAGPIE_PUBLIC_URL?.trim()) {
+      return startClientLoginServer(0)
+    }
+    throw err
+  }
   server.unref?.()
-  clientLoginServer = server
   return server
 }
 
@@ -672,12 +673,16 @@ async function clientBrowserLoginAuthorize(inputs) {
   const apiKey = String(inputs?.apiKey || "").trim()
   if (!apiKey) throw new Error("请先填 DTMaaS API Key（和 API Key 登录同一个 Key）")
   await ensureClientLoginHelper()
-  startClientLoginServer()
+  clientLoginServerPromise ??= startClientLoginServer().catch((err) => {
+    clientLoginServerPromise = null
+    throw err
+  })
+  const server = await clientLoginServerPromise
   const state = randomBytes(16).toString("hex")
   let resolveResult
   const promise = new Promise((resolve) => { resolveResult = resolve })
   pendingClientLogins.set(state, { resolve: resolveResult, promise })
-  const url = `${publicLoginBase()}/__maas_login/start?state=${state}`
+  const url = `${publicLoginBase(server.address().port)}/__maas_login/start?state=${state}`
   return {
     url,
     instructions:
@@ -850,10 +855,9 @@ export const _internal = {
   ensureClientLoginHelper,
   deliverClientLoginResult,
   loginStartHtml,
-  stopClientLoginServer() {
-    if (clientLoginServer) {
-      clientLoginServer.close()
-      clientLoginServer = null
-    }
+  async stopClientLoginServer() {
+    const pending = clientLoginServerPromise
+    clientLoginServerPromise = null
+    if (pending) (await pending).close()
   },
 }

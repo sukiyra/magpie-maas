@@ -12,7 +12,6 @@
  *
  * 用法：node maas-login-helper.mjs
  * 环境变量：MAGPIE_MAAS_HELPER_PORT（默认 37841）
- *           MAGPIE_MAAS_ALLOWED_ORIGINS（逗号分隔，默认含 https://yujianwen.ccwu.cc:7443）
  *           MAGPIE_MAAS_BROWSER（Chrome/Edge 的 exe 路径）
  */
 
@@ -30,7 +29,7 @@ const LOGIN_URL = `${CONSOLE_BASE}/console/token-plan`
 const LOGIN_TIMEOUT_MS = 300000
 const LOG_PATH = path.join(os.tmpdir(), "magpie-maas-login-helper.log")
 const ALLOWED_ORIGINS = new Set(
-  String(process.env.MAGPIE_MAAS_ALLOWED_ORIGINS || "https://yujianwen.ccwu.cc:7443")
+  String(process.env.MAGPIE_MAAS_ALLOWED_ORIGINS || "")
     .split(",").map((s) => s.trim()).filter(Boolean),
 )
 
@@ -46,11 +45,11 @@ function sleep(ms) {
 
 function isAllowedOrigin(origin) {
   if (!origin) return false
-  if (ALLOWED_ORIGINS.has(origin)) return true
-  // 本地调试页（例如直接打开本机 http 页面）
   try {
-    const u = new URL(origin)
-    return u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)
+    const url = new URL(origin)
+    if (url.origin !== origin || url.origin === "null") return false
+    if (url.protocol === "https:") return ALLOWED_ORIGINS.has(origin)
+    return url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname)
   } catch {
     return false
   }
@@ -225,6 +224,7 @@ async function reportResult(job, payload) {
     try {
       const r = await fetch(job.report, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
         body,
         signal: AbortSignal.timeout(15000),
@@ -261,7 +261,6 @@ async function startJob(job) {
     "--incognito",
     "--no-first-run",
     "--no-default-browser-check",
-    "--remote-allow-origins=*",
     "--window-size=1200,900",
     LOGIN_URL,
   ]
@@ -338,11 +337,9 @@ const server = http.createServer((req, res) => {
       try {
         const data = JSON.parse(body)
         const state = String(data.state || "")
-        const report = String(data.report || "")
+        const report = `${req.headers.origin}/__maas_login/result`
         if (!/^[0-9a-f]{32}$/.test(state)) throw new Error("bad state")
-        const rurl = new URL(report)
-        if (rurl.protocol !== "https:" && rurl.protocol !== "http:") throw new Error("bad report url")
-        if (!isAllowedOrigin(rurl.origin) || rurl.pathname !== "/__maas_login/result") throw new Error("bad report url")
+        if (data.report !== report) throw new Error("bad report url")
         const existing = jobs.get(state)
         if (existing && !existing.browserClosed && (!existing.proc || existing.proc.exitCode === null)) {
           sendJson(res, 200, { ok: true, already: true })

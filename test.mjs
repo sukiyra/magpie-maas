@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { once } from "node:events"
+import { createServer } from "node:http"
 import MaasPlugin, { _internal } from "./index.mjs"
 
 function jsonResponse(body, status = 200) {
@@ -266,16 +268,48 @@ test("clientBrowserLoginAuthorize: oauth 返回 method=auto 的云端中转页�
   try {
     assert.equal(flow.method, "auto")
     assert.match(flow.url, /\/__maas_login\/start\?state=[0-9a-f]{32}$/)
-    assert.equal(new URL(flow.url).origin, `http://127.0.0.1:${_internal.CLIENT_LOGIN_RESULT_PORT}`)
+    assert.equal(new URL(flow.url).hostname, "127.0.0.1")
     assert.match(flow.instructions, /无痕/)
     assert.match(flow.instructions, /自动读取/)
     assert.equal(typeof flow.callback, "function")
-    const state = new URL(flow.url).searchParams.get("state")
-    const page = await fetch(`http://127.0.0.1:${_internal.CLIENT_LOGIN_RESULT_PORT}/__maas_login/start?state=${state}`).then((r) => r.text())
+    const page = await fetch(flow.url).then((response) => response.text())
     assert.match(page, /127\.0\.0\.1:37841\/start/)
     assert.match(page, /自动读取 Cookie/)
   } finally {
-    _internal.stopClientLoginServer()
+    await _internal.stopClientLoginServer()
+  }
+})
+
+test("本机登录端口已被网关占用时，使用独立端口并保留各自的登录状态", async () => {
+  const gateway = createServer((_request, response) => response.writeHead(404).end("not_found_error"))
+  const previousPort = process.env.MAGPIE_MAAS_RESULT_PORT
+  const previousUrl = process.env.MAGPIE_PUBLIC_URL
+  let plugin
+  try {
+    gateway.listen(0, "127.0.0.1")
+    await once(gateway, "listening")
+    process.env.MAGPIE_MAAS_RESULT_PORT = String(gateway.address().port)
+    delete process.env.MAGPIE_PUBLIC_URL
+    plugin = await import("./index.mjs?occupied-port")
+    const login = () => plugin._internal.clientBrowserLoginAuthorize({ apiKey: "sk-test" })
+    const [first, second] = await Promise.all([login(), login()])
+    assert.notEqual(new URL(first.url).port, String(gateway.address().port))
+    assert.equal(new URL(first.url).origin, new URL(second.url).origin)
+    assert.notEqual(first.url, second.url)
+    for (const flow of [first, second]) {
+      const page = await fetch(flow.url)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /DTMaaS · Sukiyra/)
+      await flow.callback(undefined, { signal: AbortSignal.abort() })
+      assert.equal((await fetch(flow.url)).status, 404)
+    }
+  } finally {
+    if (previousPort === undefined) delete process.env.MAGPIE_MAAS_RESULT_PORT
+    else process.env.MAGPIE_MAAS_RESULT_PORT = previousPort
+    if (previousUrl === undefined) delete process.env.MAGPIE_PUBLIC_URL
+    else process.env.MAGPIE_PUBLIC_URL = previousUrl
+    gateway.close()
+    await plugin?._internal.stopClientLoginServer()
   }
 })
 
@@ -306,7 +340,8 @@ test("clientBrowserLoginAuthorize.callback: 等本机助手回传 tenantId+cooki
     const flow = await oauth.authorize({ apiKey: "sk-test" })
     const state = new URL(flow.url).searchParams.get("state")
     const pending = flow.callback(undefined, { signal: new AbortController().signal })
-    const delivered = await fetch(`http://127.0.0.1:${_internal.CLIENT_LOGIN_RESULT_PORT}/__maas_login/result`, {
+    const resultUrl = new URL("/__maas_login/result", flow.url).href
+    const delivered = await fetch(resultUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ state, tenantId: "t-1", cookie: "sid=abc; x=1", email: "a@b.com" }),
@@ -320,14 +355,14 @@ test("clientBrowserLoginAuthorize.callback: 等本机助手回传 tenantId+cooki
     assert.equal(out.metadata.email, "a@b.com")
     assert.match(seen[0].url, /\/tenants\/t-1\/credit\/plan\/overview$/)
     assert.equal(seen[0].cookie, "sid=abc; x=1")
-    const again = await fetch(`http://127.0.0.1:${_internal.CLIENT_LOGIN_RESULT_PORT}/__maas_login/result`, {
+    const again = await fetch(resultUrl, {
       method: "POST",
       body: JSON.stringify({ state, tenantId: "t-1", cookie: "x" }),
     })
     assert.equal(again.status, 404)
   } finally {
     globalThis.fetch = orig
-    _internal.stopClientLoginServer()
+    await _internal.stopClientLoginServer()
   }
 })
 
@@ -341,7 +376,7 @@ test("clientBrowserLoginAuthorize.callback: 本机助手报错 / 未读到 Cooki
   const out = await pending
   assert.equal(out.type, "failed")
   assert.match(out.error, /浏览器登录失败/)
-  _internal.stopClientLoginServer()
+  await _internal.stopClientLoginServer()
 })
 
 test("loginStartHtml 不包含让用户手动输入验证码的输入框，而是调用本机助手", () => {
