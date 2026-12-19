@@ -23,16 +23,16 @@ import { homedir, tmpdir } from "node:os"
 import { join as joinPath } from "node:path"
 import { createServer } from "node:net"
 import { fileURLToPath } from "node:url"
+import manifest from "./package.json" with { type: "json" }
 
 const PROVIDER = "dtmaas"
+const DISPLAY_NAME = manifest.magpie.name
 const API_BASE = "https://maas-api.antdigital.com/v1"
 const OPENAI_MODELS_URL = "https://maas-api.antdigital.com/compatible-mode/v1/models"
 const CONSOLE_BASE = "https://maas.antdigital.com"
 const FREE_MODELS_URL = "https://maas.antdigital.com/api/v1/model-service/public/page-list"
-const UA = "magpie-maas-sukiyra/0.2.1"
+const UA = `${manifest.name}/${manifest.version}`
 const TIMEOUT_MS = 20000
-
-const ICON = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMTExODI3Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGY0NmU1Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9InVybCgjZykiLz48cGF0aCBkPSJNNDAgMjFjLTMtMy04LTQtMTItMi01IDItNyA4LTQgMTIgMiAzIDYgNCAxMCA1IDQgMSA2IDMgNiA2IDAgNC01IDctMTAgNi00LTEtNi0zLTgtNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjQ3IiBjeT0iMTciIHI9IjQiIGZpbGw9IiMzOGJkZjgiLz48L3N2Zz4="
 
 function toNumber(v) {
   if (typeof v === "number" && Number.isFinite(v)) return v
@@ -382,9 +382,10 @@ function openCdp(wsUrl) {
 function ensureProfileDir(preferred) {
   const candidates = []
   if (preferred) candidates.push(preferred)
-  candidates.push(joinPath(tmpdir(), "magpie-maas-login-profile"))
-  try { candidates.push(joinPath(process.cwd(), "magpie-maas-login-profile")) } catch {}
-  try { candidates.push(joinPath(homedir(), ".magpie-maas-login-profile")) } catch {}
+  const profileName = `${manifest.name}-login-profile`
+  candidates.push(joinPath(tmpdir(), profileName))
+  try { candidates.push(joinPath(process.cwd(), profileName)) } catch {}
+  try { candidates.push(joinPath(homedir(), `.${profileName}`)) } catch {}
   let lastErr = null
   for (const dir of candidates) {
     try {
@@ -581,9 +582,9 @@ async function ensureClientLoginHelper() {
 function loginStartHtml(state) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>正在打开专用无痕登录窗口…</title>
+<title>${DISPLAY_NAME} 浏览器登录</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e5e7eb;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}.box{max-width:620px;padding:28px;border-radius:16px;background:#111827;border:1px solid #334155}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 14px;color:#cbd5e1}button{padding:8px 14px;border:0;border-radius:8px;background:#38bdf8;color:#04121f;font-weight:600;cursor:pointer}</style></head>
-<body><div class="box"><h2>DTMaaS · Sukiyra 浏览器登录</h2><p id="st">正在启动专用无痕登录窗口…</p><button id="again">重试</button></div>
+<body><div class="box"><h2>${DISPLAY_NAME} 浏览器登录</h2><p id="st">正在启动专用无痕登录窗口…</p><button id="again">重试</button></div>
 <script>
 (function () {
   var state = ${JSON.stringify(state)};
@@ -731,7 +732,7 @@ export default async function MaasPlugin(_input, _options) {
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
-        name: "蚂蚁数科 DTMaaS",
+        name: DISPLAY_NAME,
         npm: "@ai-sdk/openai-compatible",
         api: API_BASE,
         models: {},
@@ -740,7 +741,7 @@ export default async function MaasPlugin(_input, _options) {
 
     auth: {
       provider: PROVIDER,
-      icon: ICON,
+      icon: manifest.magpie.icon,
       maxConcurrency: 4,
       methods: [
         {

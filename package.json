@@ -1,6 +1,6 @@
 {
   "name": "magpie-maas-sukiyra",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Sukiyra's Magpie provider plugin for Ant Digital DTMaaS (maas.antdigital.com): API key sign-in, live model catalog, browser login and remaining Credits.",
   "type": "module",
   "main": "./index.mjs",
@@ -37,7 +37,7 @@
     "name": "DTMaaS · Sukiyra",
     "summary": {
       "en": "Sukiyra's Ant Digital DTMaaS plugin: API key and browser login, live models, and remaining Credits.",
-      "zh": "Sukiyra 维护的蚂蚁数科 DTMaaS 插件：API Key / 浏览器登录、实时模型列表与 Credits 余额。"
+      "zh": "在 Magpie 中使用蚂蚁数科 DTMaaS，支持 API Key 和浏览器登录，自动更新模型列表、标记限时免费模型并展示 Credits 余额。由 Sukiyra 维护。"
     },
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMTExODI3Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGY0NmU1Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9InVybCgjZykiLz48cGF0aCBkPSJNNDAgMjFjLTMtMy04LTQtMTItMi01IDItNyA4LTQgMTIgMiAzIDYgNCAxMCA1IDQgMSA2IDMgNiA2IDAgNC01IDctMTAgNi00LTEtNi0zLTgtNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjQ3IiBjeT0iMTciIHI9IjQiIGZpbGw9IiMzOGJkZjgiLz48L3N2Zz4=",
     "maxConcurrency": 4

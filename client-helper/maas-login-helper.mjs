@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * magpie-maas 本机登录助手（Windows）
+ * DTMaaS · Sukiyra 本机登录助手
  *
  * 云端的 Magpie 不能直接打开用户电脑的 Chrome。这个助手监听 127.0.0.1:37841，
  * 由云端 Magpie 的登录页在用户当前浏览器里调用，然后在用户电脑上：
@@ -27,7 +27,8 @@ const HELPER_PORT = Number(process.env.MAGPIE_MAAS_HELPER_PORT || 37841)
 const CONSOLE_BASE = "https://maas.antdigital.com"
 const LOGIN_URL = `${CONSOLE_BASE}/console/token-plan`
 const LOGIN_TIMEOUT_MS = 300000
-const LOG_PATH = path.join(os.tmpdir(), "magpie-maas-login-helper.log")
+const HELPER_NAME = "magpie-maas-sukiyra-login-helper"
+const LOG_PATH = path.join(os.tmpdir(), `${HELPER_NAME}.log`)
 const ALLOWED_ORIGINS = new Set(
   String(process.env.MAGPIE_MAAS_ALLOWED_ORIGINS || "")
     .split(",").map((s) => s.trim()).filter(Boolean),
@@ -254,7 +255,7 @@ async function startJob(job) {
   const exe = findBrowser()
   if (!exe) throw new Error("找不到 Chrome 或 Edge 浏览器（可设环境变量 MAGPIE_MAAS_BROWSER 指向 chrome.exe）")
   const port = await getFreePort()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-maas-login-"))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${HELPER_NAME}-`))
   const args = [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${dir}`,
@@ -326,7 +327,7 @@ const server = http.createServer((req, res) => {
   corsHeaders(req, res)
   if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return }
   if (req.method === "GET" && u.pathname === "/health") {
-    sendJson(res, 200, { ok: true, name: "magpie-maas-login-helper", pid: process.pid, jobs: jobs.size })
+    sendJson(res, 200, { ok: true, name: HELPER_NAME, pid: process.pid, jobs: jobs.size })
     return
   }
   if (req.method === "POST" && u.pathname === "/start") {

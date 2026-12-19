@@ -7,7 +7,7 @@ import { _internal } from "./index.mjs"
 
 const { startBrowserLogin, stopBrowserLogin, waitForBrowserLogin, getBrowserPage, openCdp } = _internal
 
-const state = await startBrowserLogin({ profileDir: `${process.env.TEMP}\\magpie-maas-smoke-profile` })
+const state = await startBrowserLogin({ profileDir: `${process.env.TEMP}\\magpie-maas-sukiyra-smoke-profile` })
 console.log("browser started pid", state.proc.pid, "port", state.port)
 
 try {

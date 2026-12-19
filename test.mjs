@@ -15,6 +15,8 @@ test("config 声明 dtmaas 供应商与 OpenAI 兼容接口", async () => {
   const hooks = await MaasPlugin({})
   const cfg = {}
   await hooks.config(cfg)
+  assert.equal(cfg.provider.dtmaas.name, "DTMaaS · Sukiyra")
+  assert.match(hooks.auth.icon, /^data:image\/svg\+xml;base64,/)
   assert.equal(cfg.provider.dtmaas.npm, "@ai-sdk/openai-compatible")
   assert.equal(cfg.provider.dtmaas.api, "https://maas-api.antdigital.com/v1")
   assert.equal(hooks.auth.provider, "dtmaas")
@@ -381,6 +383,7 @@ test("clientBrowserLoginAuthorize.callback: 本机助手报错 / 未读到 Cooki
 
 test("loginStartHtml 不包含让用户手动输入验证码的输入框，而是调用本机助手", () => {
   const html = _internal.loginStartHtml("a".repeat(32))
+  assert.match(html, /<title>DTMaaS · Sukiyra 浏览器登录<\/title>/)
   assert.match(html, /127\.0\.0\.1:37841\/start/)
   assert.match(html, /不需要输入验证码/)
   assert.doesNotMatch(html, /<input/)

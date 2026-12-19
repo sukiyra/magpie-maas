@@ -1,8 +1,8 @@
 # DTMaaS · Sukiyra
 
-由 **sukiyra** 维护的蚂蚁数科 **DTMaaS**（[maas.antdigital.com](https://maas.antdigital.com)）Magpie 供应商插件。
+在 Magpie 里使用[蚂蚁数科 DTMaaS](https://maas.antdigital.com)，自动同步模型列表、标记限时免费模型并查看 Credits 余额。
 
-本仓库基于 [932633145/magpie-maas](https://github.com/932633145/magpie-maas) 修改，保留原作者署名和 MIT 许可；供应商 id 继续使用 `dtmaas`，以兼容已有账号与配置。
+**[在 Magpie 中安装](https://usemagpie.ai/p/github/sukiyra/magpie-maas)** · 维护者 [sukiyra](https://github.com/sukiyra) · [反馈问题](https://github.com/sukiyra/magpie-maas/issues)
 
 - 供应商 id：`dtmaas` → 模型 id 形如 `dtmaas/qwen3.8-max`
 - 统一接入端点：`https://maas-api.antdigital.com/v1`（OpenAI 兼容 Chat Completions）
@@ -19,21 +19,15 @@
 
 ## 安装
 
-**Magpie 分享页 / 非官方插件市场**
-
-- <https://usemagpie.ai/p/github/sukiyra/magpie-maas>
-- GitHub：<https://github.com/sukiyra/magpie-maas>
-
-打开分享页，点「Open in magpie」，确认发布者为 **sukiyra** 后点「安装」。也可以在 Magpie「扩展 → 插件 → 发现」搜索 `Sukiyra`，或直接运行：
+打开[插件分享页](https://usemagpie.ai/p/github/sukiyra/magpie-maas)，点「Open in magpie」，确认发布者为 **sukiyra** 后点「安装」。也可以直接运行：
 
 ```powershell
 magpie plugin add github:sukiyra/magpie-maas
 ```
 
-从源码目录安装时运行 `magpie plugin add .`。装好后插件列表显示「DTMaaS · Sukiyra」，
-到 Magpie「模型 → 供应商」里选择「蚂蚁数科 DTMaaS」并登录。
+装好后，到 Magpie「我的模型 → 供应商」选择 **DTMaaS · Sukiyra** 并登录。如果电脑上有多个 DTMaaS 插件，可在「插件 → 已安装」中指定本插件提供 `dtmaas`。
 
-每个人都要使用自己的 DTMaaS 账号。API Key 和浏览器登录产生的会话由运行 Magpie 的主机保存在 `~/.config/magpie/plugin-auth.json`。分享插件时只发上面的链接，不要发送这个文件或带有 `state` 的登录地址。如果已安装原版，可在「插件 → 已安装」中将 `dtmaas` 切换为本插件。
+每个人都要使用自己的 DTMaaS 账号。API Key 和浏览器登录产生的会话由运行 Magpie 的主机保存在 `~/.config/magpie/plugin-auth.json`。分享插件时只发插件分享页，不要发送这个文件或带有 `state` 的登录地址。
 
 ## 登录（两种方式）
 
@@ -50,7 +44,7 @@ magpie plugin add github:sukiyra/magpie-maas
 
 1. 按提示填一次 DTMaaS API Key（和 API Key 登录用同一个 Key，成功后合并到同一个账号）。
 2. Magpie 在**你当前电脑的浏览器**打开插件提供的 `/__maas_login/start?state=…` 页面；
-   该页面调用本机的 **magpie-maas 登录助手**（`http://127.0.0.1:37841/start`）。
+   该页面调用本机的 **DTMaaS · Sukiyra 登录助手**（`http://127.0.0.1:37841/start`）。
 3. 登录助手在你电脑上启动一个**全新的专用无痕 Chrome/Edge 窗口**
    （`--incognito` + 临时 `--user-data-dir`，不共用平时浏览器登录态），打开
    `https://maas.antdigital.com/console/token-plan`。
@@ -64,7 +58,7 @@ magpie plugin add github:sukiyra/magpie-maas
 
 > ⚠ 已经用浏览器登录补好 consoleCookie 的账号，不要再用「改用 API 密钥」把同一把 Key 重新提交一遍：
 > 普通 API Key 登录不带 metadata，会把该账号已有的 consoleCookie/tenantId 覆盖掉（显示「还没有控制台会话」）。
-> 如果已经发生，点一次「浏览器登录（在当前电脑的浏览器打开）」即可补回；v0.1.6 起成功结果带 accountId 固定同一账号。
+> 如果已经发生，重新选择「浏览器登录」即可恢复余额显示。
 
 #### 本机登录助手
 
@@ -78,7 +72,7 @@ node client-helper/maas-login-helper.mjs
 ```
 
 - 默认只允许本机页面发起登录，回传地址必须与发起页面同源。助手不跟随回传重定向。
-- 日志：`%TEMP%\magpie-maas-login-helper.log`
+- 日志：`%TEMP%\magpie-maas-sukiyra-login-helper.log`
 - 误关专用无痕窗口后，可以直接点 Magpie 里的「重新打开」或网页上的「重试」，不用重新填写 API Key
 - 云端 Magpie 的登录页面会自动连它，不需要手动刷新或粘贴任何内容
 
@@ -93,9 +87,6 @@ node client-helper/maas-login-helper.mjs
 
 登录后账号卡片会显示 **Credits 剩余**（`balance` 窗口，magpie 显示“剩余 N 积分”，路由按剩余数决定先后），
 下面还带「本月已消费 Credits」和每个生效套餐的明细（套餐名 / 已用 / 总量 / 到期日）。
-
-> 旧的 `browserLoginAuthorize`（本机 Chrome CDP 自动登录，无需助手）仍保留供本机 Magpie 使用，
-> 但云端页面的登录按钮走的是上面的客户端助手流程。
 
 ## 免费模型标记
 
@@ -112,9 +103,6 @@ GET https://maas.antdigital.com/api/v1/model-service/public/page-list?free=true&
 
 免费接口失败时不会让整个模型列表失败，并保留上一次的免费标记；免费名单变化后下一次刷新会更新。
 
-> 另：`/v1/models` 的 `limit` 上限是 100（传 200 会 HTTP 400）。0.1.3 已改为 `limit=100`，
-> 所以能拿到官方模型列表里的 `display_name`、上下文长度和最大输出；之前只能回退到 compatible-mode 列表。
-
 ## 数据口径
 
 - `credit/plan/overview` 返回的 `totalRemainingCredit` → 窗口 `Credits.balance`（数值保持原精度，供路由用）；
@@ -126,6 +114,8 @@ GET https://maas.antdigital.com/api/v1/model-service/public/page-list?free=true&
 - 其它：`totalConsumedCredit`；Magpie 读 quota 本身会按需刷新（约 1 分钟内缓存，可在 Usage 页点刷新/`magpie quota refresh dtmaas` 强制重读）。
 
 ## 开发 / 测试
+
+在源码目录运行 `magpie plugin add .` 即可加载本地版本。运行测试：
 
 ```powershell
 node --test test.mjs
