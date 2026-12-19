@@ -4,11 +4,60 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import MaasPlugin, { _internal } from "./index.mjs"
 
+// 单元测试默认关闭「本机直启」，避免调用真实登录助手弹出浏览器窗口；直启相关用例会临时打开。
+process.env.MAGPIE_MAAS_DIRECT_START = "0"
+
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
   })
+}
+
+async function withMockHelper(handler) {
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", (chunk) => { body += chunk })
+    req.on("end", () => {
+      let json = null
+      try { json = body ? JSON.parse(body) : null } catch {}
+      const record = { method: req.method, url: req.url, headers: req.headers, body: json }
+      requests.push(record)
+      handler(record, res)
+    })
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  return {
+    port: server.address().port,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  }
+}
+
+function withEnv(overrides) {
+  const saved = {}
+  for (const key of Object.keys(overrides)) {
+    saved[key] = process.env[key]
+    if (overrides[key] === undefined) delete process.env[key]
+    else process.env[key] = overrides[key]
+  }
+  return () => {
+    for (const key of Object.keys(overrides)) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+}
+
+async function freePort() {
+  const server = createServer()
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const port = server.address().port
+  await new Promise((resolve) => server.close(resolve))
+  return port
 }
 
 test("config 声明 dtmaas 供应商与 OpenAI 兼容接口", async () => {
@@ -262,12 +311,14 @@ test("usageFromOverview 大额整数保持原格式，true zero 仍显示 0", ()
 })
 
 test("clientBrowserLoginAuthorize: oauth 返回 method=auto 的云端中转页面，不再让用户粘贴验证码", async () => {
+  const restore = withEnv({ MAGPIE_MAAS_RESULT_PORT: String(await freePort()) })
   const hooks = await MaasPlugin({})
   const oauth = hooks.auth.methods.find((m) => m.type === "oauth")
   assert.equal(typeof oauth.authorize, "function")
-  assert.match(oauth.label, /当前电脑的浏览器/)
+  assert.match(oauth.label, /自动打开专用无痕窗口/)
   const flow = await oauth.authorize({ apiKey: "sk-test" })
   try {
+    assert.equal(flow.opened, false)
     assert.equal(flow.method, "auto")
     assert.match(flow.url, /\/__maas_login\/start\?state=[0-9a-f]{32}$/)
     assert.equal(new URL(flow.url).hostname, "127.0.0.1")
@@ -276,9 +327,12 @@ test("clientBrowserLoginAuthorize: oauth 返回 method=auto 的云端中转页�
     assert.equal(typeof flow.callback, "function")
     const page = await fetch(flow.url).then((response) => response.text())
     assert.match(page, /127\.0\.0\.1:37841\/start/)
-    assert.match(page, /自动读取 Cookie/)
+    assert.match(page, /__maas_login\/status/)
+    assert.match(page, /登录成功/)
   } finally {
+    await flow.callback(undefined, { signal: AbortSignal.abort() })
     await _internal.stopClientLoginServer()
+    restore()
   }
 })
 
@@ -329,6 +383,7 @@ test("publicLoginBase 仅在显式配置时使用公网地址，本机默认直�
 })
 
 test("clientBrowserLoginAuthorize.callback: 等本机助手回传 tenantId+cookie → 验证控制台后自动保存 metadata", async () => {
+  const restore = withEnv({ MAGPIE_MAAS_RESULT_PORT: String(await freePort()) })
   const orig = globalThis.fetch
   const seen = []
   globalThis.fetch = async (url, init) => {
@@ -365,26 +420,240 @@ test("clientBrowserLoginAuthorize.callback: 等本机助手回传 tenantId+cooki
   } finally {
     globalThis.fetch = orig
     await _internal.stopClientLoginServer()
+    restore()
   }
 })
 
 test("clientBrowserLoginAuthorize.callback: 本机助手报错 / 未读到 Cookie 返回 failed", async () => {
-  const hooks = await MaasPlugin({})
-  const oauth = hooks.auth.methods.find((m) => m.type === "oauth")
-  const flow = await oauth.authorize({ apiKey: "sk-test" })
-  const state = new URL(flow.url).searchParams.get("state")
-  const pending = flow.callback(undefined, { signal: new AbortController().signal })
-  _internal.deliverClientLoginResult({ state, error: "没有等到登录" })
-  const out = await pending
-  assert.equal(out.type, "failed")
-  assert.match(out.error, /浏览器登录失败/)
-  await _internal.stopClientLoginServer()
+  const restore = withEnv({ MAGPIE_MAAS_RESULT_PORT: String(await freePort()) })
+  try {
+    const hooks = await MaasPlugin({})
+    const oauth = hooks.auth.methods.find((m) => m.type === "oauth")
+    const flow = await oauth.authorize({ apiKey: "sk-test" })
+    const state = new URL(flow.url).searchParams.get("state")
+    const pending = flow.callback(undefined, { signal: new AbortController().signal })
+    _internal.deliverClientLoginResult({ state, error: "没有等到登录" })
+    const out = await pending
+    assert.equal(out.type, "failed")
+    assert.match(out.error, /浏览器登录失败/)
+    const status = await fetch(new URL(`/__maas_login/status?state=${state}`, flow.url)).then((r) => r.json())
+    assert.equal(status.status, "failed")
+    assert.match(status.message, /浏览器登录失败/)
+  } finally {
+    await _internal.stopClientLoginServer()
+    restore()
+  }
 })
 
-test("loginStartHtml 不包含让用户手动输入验证码的输入框，而是调用本机助手", () => {
-  const html = _internal.loginStartHtml("a".repeat(32))
-  assert.match(html, /<title>DTMaaS · Sukiyra 浏览器登录<\/title>/)
-  assert.match(html, /127\.0\.0\.1:37841\/start/)
-  assert.match(html, /不需要输入验证码/)
-  assert.doesNotMatch(html, /<input/)
+test("loginStartHtml 不包含让用户手动输入验证码的输入框，而是调用本机助手并轮询登录状态", () => {
+  const restore = withEnv({ MAGPIE_MAAS_HELPER_PORT: "37841" })
+  try {
+    const html = _internal.loginStartHtml("a".repeat(32))
+    assert.match(html, /<title>DTMaaS · Sukiyra 浏览器登录<\/title>/)
+    assert.match(html, /127\.0\.0\.1:37841\/start/)
+    assert.match(html, /不需要输入验证码/)
+    assert.match(html, /\/__maas_login\/status\?state=/)
+    assert.match(html, /window\.close\(\)/)
+    assert.match(html, /登录成功/)
+    assert.match(html, /重新打开登录窗口/)
+    assert.doesNotMatch(html, /<input/)
+  } finally {
+    restore()
+  }
+})
+
+test("directLoginStartEnabled: 本机默认开启，公网地址或显式关闭时不直启", () => {
+  const restore = withEnv({ MAGPIE_PUBLIC_URL: undefined, MAGPIE_MAAS_DIRECT_START: undefined })
+  try {
+    assert.equal(_internal.directLoginStartEnabled(), true)
+    process.env.MAGPIE_MAAS_DIRECT_START = "0"
+    assert.equal(_internal.directLoginStartEnabled(), false)
+    delete process.env.MAGPIE_MAAS_DIRECT_START
+    process.env.MAGPIE_PUBLIC_URL = "https://magpie.example.com:7443"
+    assert.equal(_internal.directLoginStartEnabled(), false)
+  } finally {
+    restore()
+  }
+})
+
+test("本机直启：authorize 直接唤起本机登录助手并返回 opened=true，不再由 Magpie 打开中间页", async () => {
+  const mock = await withMockHelper((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ ok: true, message: "已打开专用无痕窗口" }))
+  })
+  const restore = withEnv({
+    MAGPIE_MAAS_DIRECT_START: undefined,
+    MAGPIE_PUBLIC_URL: undefined,
+    MAGPIE_MAAS_HELPER_PORT: undefined,
+    MAGPIE_MAAS_RESULT_PORT: String(await freePort()),
+  })
+  process.env.MAGPIE_MAAS_HELPER_PORT = String(mock.port)
+  let flow
+  try {
+    flow = await _internal.clientBrowserLoginAuthorize({ apiKey: "sk-test" })
+    assert.equal(flow.opened, true)
+    assert.equal(flow.method, "auto")
+    assert.match(flow.instructions, /无痕/)
+    assert.match(flow.instructions, /自动读取/)
+    const state = new URL(flow.url).searchParams.get("state")
+    assert.match(state, /^[0-9a-f]{32}$/)
+    const startRequests = mock.requests.filter((r) => r.url === "/start")
+    assert.equal(startRequests.length, 1)
+    const startReq = startRequests[0]
+    assert.equal(startReq.method, "POST")
+    assert.equal(startReq.url, "/start")
+    assert.equal(startReq.headers.origin, new URL(flow.url).origin)
+    assert.deepEqual(startReq.body, { state, report: new URL("/__maas_login/result", flow.url).href })
+
+    const page = await fetch(flow.url)
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /__maas_login\/status/)
+  } finally {
+    await flow?.callback(undefined, { signal: AbortSignal.abort() })
+    await _internal.stopClientLoginServer()
+    await mock.close()
+    restore()
+  }
+})
+
+test("本机直启失败：退回中转页流程并返回 opened=false，页面仍可重试", async () => {
+  const mock = await withMockHelper((req, res) => {
+    res.setHeader("content-type", "application/json")
+    if (req.url === "/health") {
+      res.writeHead(200)
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+    res.writeHead(500)
+    res.end(JSON.stringify({ ok: false, error: "找不到 Chrome 或 Edge 浏览器" }))
+  })
+  const restore = withEnv({
+    MAGPIE_MAAS_DIRECT_START: undefined,
+    MAGPIE_PUBLIC_URL: undefined,
+    MAGPIE_MAAS_HELPER_PORT: undefined,
+    MAGPIE_MAAS_RESULT_PORT: String(await freePort()),
+  })
+  process.env.MAGPIE_MAAS_HELPER_PORT = String(mock.port)
+  let flow
+  try {
+    flow = await _internal.clientBrowserLoginAuthorize({ apiKey: "sk-test" })
+    assert.equal(flow.opened, false)
+    const startRequests = mock.requests.filter((r) => r.url === "/start")
+    assert.equal(startRequests.length, 1)
+    assert.equal(startRequests[0].method, "POST")
+    const page = await fetch(flow.url)
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /正在启动专用无痕登录窗口/)
+  } finally {
+    await flow?.callback(undefined, { signal: AbortSignal.abort() })
+    await _internal.stopClientLoginServer()
+    await mock.close()
+    restore()
+  }
+})
+
+test("云端流程不直启：opened=false 且不请求本机登录助手", async () => {
+  const mock = await withMockHelper((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  const restore = withEnv({
+    MAGPIE_MAAS_DIRECT_START: undefined,
+    MAGPIE_PUBLIC_URL: "https://magpie.example.com:7443/",
+    MAGPIE_MAAS_HELPER_PORT: String(mock.port),
+    MAGPIE_MAAS_RESULT_PORT: String(await freePort()),
+  })
+  let flow
+  try {
+    flow = await _internal.clientBrowserLoginAuthorize({ apiKey: "sk-test" })
+    assert.equal(flow.opened, false)
+    assert.match(flow.url, /^https:\/\/magpie\.example\.com:7443\/__maas_login\/start\?state=[0-9a-f]{32}$/)
+    assert.equal(mock.requests.length, 0)
+    assert.equal(new URL(flow.url).origin, "https://magpie.example.com:7443")
+  } finally {
+    await flow?.callback(undefined, { signal: AbortSignal.abort() })
+    await _internal.stopClientLoginServer()
+    await mock.close()
+    restore()
+  }
+})
+
+test("等待页状态：pending → verifying → completed，完成后不泄露 Cookie/邮箱/Key", async () => {
+  const mock = await withMockHelper((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  const restore = withEnv({
+    MAGPIE_MAAS_DIRECT_START: undefined,
+    MAGPIE_PUBLIC_URL: undefined,
+    MAGPIE_MAAS_HELPER_PORT: undefined,
+    MAGPIE_MAAS_RESULT_PORT: String(await freePort()),
+  })
+  process.env.MAGPIE_MAAS_HELPER_PORT = String(mock.port)
+  const origFetch = globalThis.fetch
+  let releaseCredit
+  const creditGate = new Promise((resolve) => { releaseCredit = resolve })
+  const creditCalls = []
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u.startsWith("http://127.0.0.1:") || u.startsWith("http://localhost:")) return origFetch(url, init)
+    creditCalls.push({ url: u, cookie: init?.headers?.Cookie })
+    await creditGate
+    return jsonResponse({ success: true, data: { totalRemainingCredit: 42 } })
+  }
+  let flow
+  let callbackRan = false
+  try {
+    flow = await _internal.clientBrowserLoginAuthorize({ apiKey: "sk-test" })
+    assert.equal(flow.opened, true)
+    const state = new URL(flow.url).searchParams.get("state")
+    const statusUrl = new URL(`/__maas_login/status?state=${state}`, flow.url)
+    const pendingStatus = await fetch(statusUrl).then((r) => r.json())
+    assert.equal(pendingStatus.status, "pending")
+    assert.doesNotMatch(JSON.stringify(pendingStatus), /sid=abc|a@b\.com|sk-test/)
+
+    callbackRan = true
+    const pending = flow.callback(undefined, { signal: new AbortController().signal })
+    const delivered = await fetch(new URL("/__maas_login/result", flow.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ state, tenantId: "t-1", cookie: "sid=abc", email: "a@b.com" }),
+    }).then((r) => r.json())
+    assert.equal(delivered.ok, true)
+
+    const verifying = await fetch(statusUrl).then((r) => r.json())
+    assert.equal(verifying.status, "verifying")
+
+    releaseCredit()
+    const out = await pending
+    assert.equal(out.type, "success")
+    assert.equal(out.accountId, "t-1")
+    assert.equal(creditCalls.length, 1)
+    assert.equal(creditCalls[0].cookie, "sid=abc")
+
+    const done = await fetch(statusUrl).then((r) => r.json())
+    assert.equal(done.status, "completed")
+    assert.match(done.message, /登录成功/)
+    assert.doesNotMatch(JSON.stringify(done), /sid=abc|a@b\.com|sk-test/)
+
+    const finishedPage = await fetch(flow.url)
+    assert.equal(finishedPage.status, 200)
+    assert.match(await finishedPage.text(), /登录已完成/)
+
+    const again = await fetch(new URL("/__maas_login/result", flow.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ state, tenantId: "t-1", cookie: "x" }),
+    })
+    assert.equal(again.status, 404)
+    const unknown = await fetch(new URL(`/__maas_login/status?state=${"f".repeat(32)}`, flow.url)).then((r) => r.json())
+    assert.equal(unknown.status, "expired")
+  } finally {
+    releaseCredit?.()
+    globalThis.fetch = origFetch
+    if (flow && !callbackRan) await flow.callback(undefined, { signal: AbortSignal.abort() })
+    await _internal.stopClientLoginServer()
+    await mock.close()
+    restore()
+  }
 })

@@ -531,9 +531,43 @@ async function browserLoginAuthorize(inputs) {
 const CLIENT_LOGIN_RESULT_PORT = Number(process.env.MAGPIE_MAAS_RESULT_PORT || 17842)
 const CLIENT_LOGIN_HELPER_PORT = Number(process.env.MAGPIE_MAAS_HELPER_PORT || 37841)
 const pendingClientLogins = new Map()
+const clientLoginStatuses = new Map()
+const CLIENT_LOGIN_STATUS_TTL_MS = 10 * 60 * 1000
+const CLIENT_LOGIN_STATUS_LIMIT = 200
 let clientLoginServerPromise = null
 
-function publicLoginBase(port = CLIENT_LOGIN_RESULT_PORT) {
+function clientLoginHelperPort() {
+  return Number(process.env.MAGPIE_MAAS_HELPER_PORT || CLIENT_LOGIN_HELPER_PORT || 37841)
+}
+
+function clientLoginResultPort() {
+  return Number(process.env.MAGPIE_MAAS_RESULT_PORT || CLIENT_LOGIN_RESULT_PORT || 17842)
+}
+
+function setClientLoginStatus(state, status, message = "") {
+  const key = String(state || "")
+  if (!key) return
+  const now = Date.now()
+  clientLoginStatuses.set(key, { status, message: String(message || ""), updatedAt: now })
+  if (clientLoginStatuses.size <= CLIENT_LOGIN_STATUS_LIMIT) return
+  for (const k of clientLoginStatuses.keys()) {
+    if (clientLoginStatuses.size <= CLIENT_LOGIN_STATUS_LIMIT) break
+    if (k !== key) clientLoginStatuses.delete(k)
+  }
+}
+
+function getClientLoginStatus(state) {
+  const key = String(state || "")
+  const now = Date.now()
+  for (const [k, v] of clientLoginStatuses) {
+    if (now - v.updatedAt > CLIENT_LOGIN_STATUS_TTL_MS) clientLoginStatuses.delete(k)
+  }
+  const record = clientLoginStatuses.get(key)
+  if (!record) return null
+  return { status: record.status, message: record.message, updatedAt: record.updatedAt }
+}
+
+function publicLoginBase(port = clientLoginResultPort()) {
   const configured = String(process.env.MAGPIE_PUBLIC_URL || "").trim()
   if (configured) return configured.replace(/\/+$/, "")
   return `http://127.0.0.1:${port}`
@@ -548,9 +582,40 @@ function isLoopbackBase(value) {
   }
 }
 
+/** 本机 Magpie 直接唤起专用无痕窗口；云端 Magpie 或显式关闭时仍走中转页。 */
+function directLoginStartEnabled() {
+  const flag = String(process.env.MAGPIE_MAAS_DIRECT_START ?? "").trim().toLowerCase()
+  if (flag === "0" || flag === "false" || flag === "off" || flag === "no") return false
+  return isLoopbackBase(publicLoginBase())
+}
+
+async function requestClientLoginWindow({ state, report }) {
+  const helperUrl = `http://127.0.0.1:${clientLoginHelperPort()}/start`
+  let lastError = null
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let response
+    try {
+      response = await fetch(helperUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: new URL(report).origin },
+        body: JSON.stringify({ state, report }),
+        signal: AbortSignal.timeout(15000),
+      })
+    } catch (err) {
+      lastError = err
+      if (attempt < 4) await sleep(300)
+      continue
+    }
+    const json = await response.json().catch(() => null)
+    if (response.ok && json?.ok) return { ok: true, already: json.already === true }
+    return { ok: false, error: json?.error || `登录助手返回 HTTP ${response.status}` }
+  }
+  return { ok: false, error: lastError?.message || "本机登录助手没有响应" }
+}
+
 async function clientLoginHelperReady() {
   try {
-    const response = await fetch(`http://127.0.0.1:${CLIENT_LOGIN_HELPER_PORT}/health`, {
+    const response = await fetch(`http://127.0.0.1:${clientLoginHelperPort()}/health`, {
       signal: AbortSignal.timeout(800),
     })
     return response.ok
@@ -580,55 +645,135 @@ async function ensureClientLoginHelper() {
 }
 
 function loginStartHtml(state) {
+  const helperPort = clientLoginHelperPort()
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${DISPLAY_NAME} 浏览器登录</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e5e7eb;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}.box{max-width:620px;padding:28px;border-radius:16px;background:#111827;border:1px solid #334155}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 14px;color:#cbd5e1}button{padding:8px 14px;border:0;border-radius:8px;background:#38bdf8;color:#04121f;font-weight:600;cursor:pointer}</style></head>
-<body><div class="box"><h2>${DISPLAY_NAME} 浏览器登录</h2><p id="st">正在启动专用无痕登录窗口…</p><button id="again">重试</button></div>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e5e7eb;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}.box{max-width:620px;padding:28px;border-radius:16px;background:#111827;border:1px solid #334155}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 14px;color:#cbd5e1}p.hint{margin:-6px 0 16px;font-size:13px;color:#94a3b8}button{padding:8px 14px;border:0;border-radius:8px;background:#38bdf8;color:#04121f;font-weight:600;cursor:pointer}button:disabled{opacity:.55;cursor:default}</style></head>
+<body><div class="box"><h2>${DISPLAY_NAME} 浏览器登录</h2><p id="st">正在启动专用无痕登录窗口…</p><p id="hint" class="hint"></p><button id="again" type="button">重新打开登录窗口</button></div>
 <script>
 (function () {
   var state = ${JSON.stringify(state)};
   var st = document.getElementById("st");
+  var hint = document.getElementById("hint");
+  var again = document.getElementById("again");
+  var timer = null;
+  var finished = false;
+
+  function stopPolling() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  function finish(title, text, tip, hideButton) {
+    finished = true;
+    stopPolling();
+    document.title = title;
+    st.textContent = text;
+    hint.textContent = tip || "";
+    if (hideButton) again.hidden = true;
+  }
+
+  function poll() {
+    fetch("/__maas_login/status?state=" + encodeURIComponent(state), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || finished) return;
+        if (j.status === "completed") {
+          finish("登录成功 · ${DISPLAY_NAME}", j.message || "登录成功！可以关闭此页面并回到 Magpie。",
+            "如果这个标签页没有自动关闭，请手动关闭它并回到 Magpie。", true);
+          setTimeout(function () { try { window.close(); } catch (e) {} }, 500);
+        } else if (j.status === "failed") {
+          finish("登录失败 · ${DISPLAY_NAME}", j.message || "登录失败，请回到 Magpie 重新点「浏览器登录」。",
+            "请回到 Magpie 重新点「浏览器登录」。", true);
+        } else if (j.status === "verifying") {
+          st.textContent = j.message || "已收到登录信息，正在验证…";
+        } else if (j.status === "expired") {
+          finish("登录请求已过期 · ${DISPLAY_NAME}", j.message || "登录请求已结束或已过期，请回到 Magpie 重新点「浏览器登录」。", "", true);
+        }
+      })
+      .catch(function () {});
+  }
+
+  function startPolling() {
+    if (!timer) timer = setInterval(poll, 1200);
+  }
+
   function start() {
+    if (finished) return;
+    again.disabled = true;
     st.textContent = "正在启动专用无痕登录窗口…";
-    fetch("http://127.0.0.1:${CLIENT_LOGIN_HELPER_PORT}/start", {
+    hint.textContent = "";
+    fetch("http://127.0.0.1:${helperPort}/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ state: state, report: location.origin + "/__maas_login/result" })
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
-        st.textContent = "已打开专用无痕登录窗口。请在那个窗口里登录 maas.antdigital.com；登录成功后会自动读取 Cookie 并完成，不需要输入验证码。";
+        if (finished) return;
+        st.textContent = "已打开专用无痕登录窗口。请在窗口里登录 maas.antdigital.com；登录成功后本页面会自动更新。";
+        hint.textContent = "不需要输入验证码。若误关了登录窗口，可点下面的「重新打开登录窗口」。";
+        again.disabled = false;
       });
     }).catch(function (e) {
-      st.textContent = "没有连上本机登录助手（127.0.0.1:${CLIENT_LOGIN_HELPER_PORT}）。请确认本机登录助手已启动，再点重试。( " + e.message + " )";
+      if (finished) return;
+      st.textContent = "启动登录窗口失败（本机登录助手 127.0.0.1:${helperPort}）：" + e.message + "。请确认本机登录助手已启动，再点「重新打开登录窗口」。";
+      again.disabled = false;
     });
+    startPolling();
+    setTimeout(poll, 400);
   }
-  document.getElementById("again").addEventListener("click", start);
+  again.addEventListener("click", start);
   start();
 })();
 </script></body></html>`
 }
 
+function loginFinishedHtml() {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录成功 · ${DISPLAY_NAME}</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e5e7eb;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}.box{max-width:620px;padding:28px;border-radius:16px;background:#111827;border:1px solid #334155}h2{margin:0 0 10px;font-size:18px}p{margin:0;color:#cbd5e1}</style></head>
+<body><div class="box"><h2>${DISPLAY_NAME} 浏览器登录</h2><p>登录已完成，请回到 Magpie 查看账号与 Credits。</p></div></body></html>`
+}
+
 function deliverClientLoginResult(data) {
-  const pending = pendingClientLogins.get(String(data?.state || ""))
+  const state = String(data?.state || "")
+  const pending = pendingClientLogins.get(state)
   if (!pending) return false
+  if (!data?.error) setClientLoginStatus(state, "verifying", "已收到登录信息，正在验证…")
   pending.resolve(data)
   return true
 }
 
-async function startClientLoginServer(port = CLIENT_LOGIN_RESULT_PORT) {
+async function startClientLoginServer(port = clientLoginResultPort()) {
   const server = createHttpServer((req, res) => {
     const u = new URL(req.url || "/", "http://127.0.0.1")
     if (req.method === "GET" && u.pathname === "/__maas_login/start") {
       const state = u.searchParams.get("state") || ""
+      const headers = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }
       if (!pendingClientLogins.has(state)) {
-        res.writeHead(404, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
-        res.end("<h3>登录请求已过期，请回到 Magpie 重新点「浏览器登录」。</h3>")
+        if (getClientLoginStatus(state)?.status === "completed") {
+          res.writeHead(200, headers)
+          res.end(loginFinishedHtml())
+        } else {
+          res.writeHead(404, headers)
+          res.end("<h3>登录请求已过期，请回到 Magpie 重新点「浏览器登录」。</h3>")
+        }
         return
       }
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+      res.writeHead(200, headers)
       res.end(loginStartHtml(state))
+      return
+    }
+    if (req.method === "GET" && u.pathname === "/__maas_login/status") {
+      const state = u.searchParams.get("state") || ""
+      const record = getClientLoginStatus(state)
+      const payload = record
+        ? { status: record.status, message: record.message, updatedAt: record.updatedAt }
+        : { status: "expired", message: "登录请求已结束或已过期，请回到 Magpie 重新点「浏览器登录」。" }
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+      res.end(JSON.stringify(payload))
       return
     }
     if (req.method === "POST" && u.pathname === "/__maas_login/result") {
@@ -663,11 +808,12 @@ async function startClientLoginServer(port = CLIENT_LOGIN_RESULT_PORT) {
 }
 
 /**
- * 云端 Magpie 的浏览器登录：服务器不启动 Chrome。
+ * 浏览器登录：本机直启专用窗口，云端或回退时走中转页。
  *
- * Magpie 在用户当前电脑的浏览器打开本插件提供的 url（云端的 /__maas_login/start 页面），
- * 该页面调用本机登录助手 127.0.0.1:37841/start。助手在用户电脑上打开一个专用无痕 Chrome/Edge
- * （独立 user-data-dir + CDP），登录后自动读 localStorage(dtmaas_user_info) 和 Network.getCookies，
+ * 本机 Magpie 下直接调用本机登录助手 127.0.0.1:37841/start，由助手打开唯一的专用无痕
+ * Chrome/Edge 窗口，并返回 opened:true，Magpie 就不会再打开中转页。
+ * 云端 Magpie 访问不到用户电脑的回环地址，仍由用户在电脑上打开 /__maas_login/start 中转页，
+ * 页面再调用本机助手。助手登录后自动读 localStorage(dtmaas_user_info) 和 Network.getCookies，
  * 把结果 POST 回 /__maas_login/result。本函数等待结果并走原来的 credit overview 验证。
  */
 async function clientBrowserLoginAuthorize(inputs) {
@@ -683,41 +829,63 @@ async function clientBrowserLoginAuthorize(inputs) {
   let resolveResult
   const promise = new Promise((resolve) => { resolveResult = resolve })
   pendingClientLogins.set(state, { resolve: resolveResult, promise })
-  const url = `${publicLoginBase(server.address().port)}/__maas_login/start?state=${state}`
+  setClientLoginStatus(state, "pending", "等待在专用无痕窗口里完成登录…")
+  const publicBase = publicLoginBase(server.address().port)
+  const url = `${publicBase}/__maas_login/start?state=${state}`
+
+  let opened = false
+  if (directLoginStartEnabled()) {
+    const started = await requestClientLoginWindow({ state, report: `${publicBase}/__maas_login/result` })
+    opened = started.ok
+    if (!opened) {
+      // 直启失败时退回中转页流程，页面会把助手的错误显示出来并允许重试
+      setClientLoginStatus(state, "pending", "正在启动专用无痕登录窗口…")
+    }
+  }
+
   return {
     url,
-    instructions:
-      "已在你当前电脑打开一个专用无痕登录窗口。请在窗口里登录 maas.antdigital.com 控制台；登录成功后插件会自动读取 Cookie 和租户 ID 并完成，不需要输入验证码或粘贴 Cookie。",
+    opened,
+    instructions: opened
+      ? "已打开专用无痕登录窗口。请在窗口里登录 maas.antdigital.com 控制台；登录成功后会自动读取 Cookie 和租户 ID，窗口自动关闭并完成登录（不需要输入验证码或粘贴 Cookie）。若窗口被误关，可点下方登录链接重新打开。"
+      : "已打开登录页面，它会启动一个专用无痕 Chrome/Edge 窗口。请在窗口里登录 maas.antdigital.com 控制台；登录成功后会自动读取 Cookie 和租户 ID 并完成，不需要输入验证码或粘贴 Cookie。",
     method: "auto",
     async callback(_code, opts = {}) {
       const signal = opts?.signal
       let onAbort
       let timer
+      const fail = (message) => {
+        setClientLoginStatus(state, "failed", message)
+        return { type: "failed", error: message }
+      }
       try {
-        if (signal?.aborted) return { type: "failed", error: "已取消浏览器登录" }
+        if (signal?.aborted) return fail("已取消浏览器登录")
         const result = await Promise.race([
           promise,
           new Promise((resolve) => { onAbort = () => resolve({ __aborted: true }); signal?.addEventListener("abort", onAbort, { once: true }) }),
           new Promise((resolve) => { timer = setTimeout(() => resolve({ __timeout: true }), 300000); timer.unref?.() }),
         ])
-        if (result.__aborted) return { type: "failed", error: "已取消浏览器登录" }
-        if (result.__timeout) return { type: "failed", error: "浏览器登录超时：请重新点「浏览器登录」" }
-        if (result.error) return { type: "failed", error: `浏览器登录失败：${result.error}` }
+        if (result.__aborted) return fail("已取消浏览器登录")
+        if (result.__timeout) return fail("浏览器登录超时：请重新点「浏览器登录」")
+        if (result.error) return fail(`浏览器登录失败：${result.error}`)
         const tenantId = String(result.tenantId || "").trim()
         const cookie = String(result.cookie || "").trim()
-        if (!tenantId || !cookie) return { type: "failed", error: "本机登录助手没有读到 tenantId 或控制台 Cookie，请重试" }
+        if (!tenantId || !cookie) return fail("本机登录助手没有读到 tenantId 或控制台 Cookie，请重试")
         try {
           await fetchCreditOverview(tenantId, cookie)
         } catch (err) {
-          return { type: "failed", error: `控制台验证失败：${err?.message || String(err)}。请重新点「浏览器登录」再试。` }
+          return fail(`控制台验证失败：${err?.message || String(err)}。请重新点「浏览器登录」再试。`)
         }
         const email = String(result.email || "").trim()
+        setClientLoginStatus(state, "completed", "登录成功！可以关闭此页面并回到 Magpie。")
         return {
           type: "success",
           key: apiKey,
           accountId: tenantId,
           metadata: { consoleCookie: cookie, tenantId, ...(email ? { email } : {}) },
         }
+      } catch (err) {
+        return fail(`浏览器登录失败：${err?.message || String(err)}`)
       } finally {
         pendingClientLogins.delete(state)
         if (signal && onAbort) signal.removeEventListener("abort", onAbort)
@@ -751,7 +919,7 @@ export default async function MaasPlugin(_input, _options) {
         },
         {
           type: "oauth",
-          label: "浏览器登录（在当前电脑的浏览器打开）",
+          label: "浏览器登录（自动打开专用无痕窗口）",
           prompts: [
             {
               type: "text",
@@ -852,7 +1020,12 @@ export const _internal = {
   clientBrowserLoginAuthorize,
   CLIENT_LOGIN_RESULT_PORT,
   CLIENT_LOGIN_HELPER_PORT,
+  clientLoginHelperPort,
+  clientLoginResultPort,
   publicLoginBase,
+  directLoginStartEnabled,
+  requestClientLoginWindow,
+  getClientLoginStatus,
   ensureClientLoginHelper,
   deliverClientLoginResult,
   loginStartHtml,

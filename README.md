@@ -38,23 +38,24 @@ magpie plugin add github:sukiyra/magpie-maas
 
 ### 2. 浏览器登录（专用无痕窗口，自动获取 Cookie / 租户 ID）— 用于「剩余积分」
 
-`auth.usage` 的控制台接口是 Cookie 登录态（AntCloud IAM）。选「**浏览器登录（在当前电脑的浏览器打开）**」这个登录方式。
-
-浏览器始终在你使用的电脑上打开，登录结果回传到你使用的 Magpie 实例。
+`auth.usage` 的控制台接口是 Cookie 登录态（AntCloud IAM）。选「**浏览器登录（自动打开专用无痕窗口）**」这个登录方式。
 
 1. 按提示填一次 DTMaaS API Key（和 API Key 登录用同一个 Key，成功后合并到同一个账号）。
-2. Magpie 在**你当前电脑的浏览器**打开插件提供的 `/__maas_login/start?state=…` 页面；
-   该页面调用本机的 **DTMaaS · Sukiyra 登录助手**（`http://127.0.0.1:37841/start`）。
-3. 登录助手在你电脑上启动一个**全新的专用无痕 Chrome/Edge 窗口**
-   （`--incognito` + 临时 `--user-data-dir`，不共用平时浏览器登录态），打开
-   `https://maas.antdigital.com/console/token-plan`。
-4. 你在这个无痕窗口里正常登录。登录成功后助手通过 Chrome DevTools Protocol 自动读取：
+2. **本机 Magpie** 下，插件直接调用本机的 **DTMaaS · Sukiyra 登录助手**（`http://127.0.0.1:37841/start`），
+   由助手启动一个**全新的专用无痕 Chrome/Edge 窗口**（`--incognito` + 临时 `--user-data-dir`，不共用平时浏览器登录态），
+   打开 `https://maas.antdigital.com/console/token-plan`。只会打开这一个窗口：插件返回 `opened: true`，
+   Magpie 不会再额外打开默认浏览器的等待页。
+3. 你在这个无痕窗口里正常登录。登录成功后助手通过 Chrome DevTools Protocol 自动读取：
    - `Network.getCookies` → 控制台会话 Cookie（含 HttpOnly）
    - `localStorage['dtmaas_user_info']` → `tenantId`（缺省回退 `userId`）
-5. 助手把 `{tenantId, cookie, email}` POST 回发起登录的 Magpie 的 `/__maas_login/result`；插件的 `callback()`
+4. 助手把 `{tenantId, cookie, email}` POST 回发起登录的 Magpie 的 `/__maas_login/result`；插件的 `callback()`
    用 `credit/plan/overview` 验证后写入账号 metadata（`consoleCookie` / `tenantId`），返回 `accountId: tenantId`
    （Magpie 按 accountId 匹配账号，避免多个账号/重新登录时串号）。`auth.usage` 马上显示 **Credits 剩余**。
    无痕窗口自动关闭，**不需要手输验证码或粘贴 Cookie**。
+
+> 云端 Magpie 访问不到你电脑的回环地址，或本机直启失败时，会打开登录中转页 `/__maas_login/start?state=…`：
+> 中转页调用本机助手打开专用无痕窗口，并轮询 `/__maas_login/status`。登录成功后页面显示「登录成功」并尝试自动关闭
+> （浏览器不允许脚本关闭时手动关掉标签页即可），不会再一直停在等待状态。
 
 > ⚠ 已经用浏览器登录补好 consoleCookie 的账号，不要再用「改用 API 密钥」把同一把 Key 重新提交一遍：
 > 普通 API Key 登录不带 metadata，会把该账号已有的 consoleCookie/tenantId 覆盖掉（显示「还没有控制台会话」）。
@@ -73,15 +74,16 @@ node client-helper/maas-login-helper.mjs
 
 - 默认只允许本机页面发起登录，回传地址必须与发起页面同源。助手不跟随回传重定向。
 - 日志：`%TEMP%\magpie-maas-sukiyra-login-helper.log`
-- 误关专用无痕窗口后，可以直接点 Magpie 里的「重新打开」或网页上的「重试」，不用重新填写 API Key
+- 误关专用无痕窗口后，可以直接点 Magpie 里的「Open again」或中转页上的「重新打开登录窗口」，不用重新填写 API Key
 - 云端 Magpie 的登录页面会自动连它，不需要手动刷新或粘贴任何内容
 
 #### 本机与云端部署
 
-- 本机 Magpie 默认直接使用 `http://127.0.0.1:17842/__maas_login/start`，端口占用时自动改用空闲端口，不需要 nginx。请使用每次登录新生成的链接。
-- 云端 Magpie 设置环境变量 `MAGPIE_PUBLIC_URL=https://<你的域名>:<端口>`，插件用它生成 `/__maas_login/start?state=…` 链接
+- 本机 Magpie 默认**直启**登录助手并返回 `opened: true`，由助手打开唯一的专用无痕窗口；`http://127.0.0.1:17842/__maas_login/start` 中转页只作为 Magpie 里「Open again」/登录链接的回退入口，端口占用时自动改用空闲端口，不需要 nginx。请使用每次登录新生成的链接。
+- 设置环境变量 `MAGPIE_MAAS_DIRECT_START=0` 可关闭本机直启，强制走中转页流程（排查问题时用）。
+- 云端 Magpie 设置环境变量 `MAGPIE_PUBLIC_URL=https://<你的域名>:<端口>`，插件用它生成 `/__maas_login/start?state=…` 链接，不会尝试直启本机助手
 - 仅在使用自己信任的云端 Magpie 时，在用户电脑上为助手设置 `MAGPIE_MAAS_ALLOWED_ORIGINS`，填入同一 HTTPS 来源（不含路径或结尾斜杠），然后重启助手。云端主机会收到并保存你的控制台会话。
-- 云端 nginx 把 `/__maas_login/` 反代到插件在 `127.0.0.1:17842` 上开的登录中转服务（GET `/__maas_login/start`、POST `/__maas_login/result`）
+- 云端 nginx 把 `/__maas_login/` 反代到插件在 `127.0.0.1:17842` 上开的登录中转服务（GET `/__maas_login/start`、GET `/__maas_login/status`、POST `/__maas_login/result`）。`/__maas_login/status` 只返回 `pending` / `verifying` / `completed` / `failed` / `expired` 状态与提示文字，不包含 Cookie、邮箱或 API Key
 - `MAGPIE_MAAS_RESULT_PORT` 可改结果服务端口（默认 17842）
 - 若只是用模型，选「DTMaaS API Key」方式直接填 Key 即可；浏览器登录只是多显示 Credits 余额。
 
@@ -122,7 +124,8 @@ node --test test.mjs
 ```
 
 测试用 mock fetch 覆盖：Anthropic 分页模型列表、OpenAI 回退、两者全失败时的 `magpie.fellBack`、
-credit overview → usage 映射、无 Cookie 提示、403 提示。
+credit overview → usage 映射、无 Cookie 提示、403 提示，以及浏览器登录的本机直启/回退、云端流程、
+状态轮询（pending → verifying → completed / failed）和等待页脚本。
 
 可选冒烟（需要本机 Chrome / Edge，会弹专用浏览器窗口，跑完自动关）：
 

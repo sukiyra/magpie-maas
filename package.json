@@ -1,6 +1,6 @@
 {
   "name": "magpie-maas-sukiyra",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Sukiyra's Magpie provider plugin for Ant Digital DTMaaS (maas.antdigital.com): API key sign-in, live model catalog, browser login and remaining Credits.",
   "type": "module",
   "main": "./index.mjs",
