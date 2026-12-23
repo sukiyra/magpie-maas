@@ -1,11 +1,15 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
+import { fileURLToPath } from "node:url"
 import MaasPlugin, { _internal } from "./index.mjs"
 
 // 单元测试默认关闭「本机直启」，避免调用真实登录助手弹出浏览器窗口；直启相关用例会临时打开。
 process.env.MAGPIE_MAAS_DIRECT_START = "0"
+// 测试不自动启动真实的本机登录助手（直启相关用例用 mock helper）。
+process.env.MAGPIE_MAAS_HELPER_AUTOSTART = "0"
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -655,5 +659,43 @@ test("等待页状态：pending → verifying → completed，完成后不泄露
     await _internal.stopClientLoginServer()
     await mock.close()
     restore()
+  }
+})
+
+test("登录助手空闲后自动退出：按需启动不会长期常驻", async () => {
+  const helperPath = fileURLToPath(new URL("./client-helper/maas-login-helper.mjs", import.meta.url))
+  const port = await freePort()
+  const child = spawn(process.execPath, [helperPath], {
+    env: { ...process.env, MAGPIE_MAAS_HELPER_PORT: String(port), MAGPIE_MAAS_HELPER_IDLE_MS: "1000" },
+    stdio: ["ignore", "ignore", "pipe"],
+    windowsHide: true,
+  })
+  let stderr = ""
+  child.stderr.on("data", (chunk) => { stderr += chunk })
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })))
+  try {
+    const started = Date.now()
+    let health = null
+    while (Date.now() - started < 8000) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/health`)
+        if (response.ok) {
+          health = await response.json()
+          break
+        }
+      } catch {}
+      if (child.exitCode !== null) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.ok(health, `登录助手没有启动：${stderr}`)
+    assert.equal(health.ok, true)
+    assert.equal(health.jobs, 0)
+    let timeoutTimer
+    const timeout = new Promise((resolve) => { timeoutTimer = setTimeout(() => resolve({ timeout: true }), 8000) })
+    const result = await Promise.race([exited, timeout])
+    clearTimeout(timeoutTimer)
+    assert.equal(result.code, 0, `登录助手没有在空闲后退出：${stderr}`)
+  } finally {
+    if (child.exitCode === null) child.kill()
   }
 })

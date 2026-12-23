@@ -624,7 +624,13 @@ async function clientLoginHelperReady() {
   }
 }
 
+function clientLoginHelperAutostartEnabled() {
+  const flag = String(process.env.MAGPIE_MAAS_HELPER_AUTOSTART ?? "").trim().toLowerCase()
+  return !(flag === "0" || flag === "false" || flag === "off" || flag === "no")
+}
+
 async function ensureClientLoginHelper() {
+  if (!clientLoginHelperAutostartEnabled()) return
   if (!process.versions?.bun || !isLoopbackBase(publicLoginBase()) || await clientLoginHelperReady()) return
   try {
     const helperPath = fileURLToPath(new URL("./client-helper/maas-login-helper.mjs", import.meta.url))
@@ -632,7 +638,11 @@ async function ensureClientLoginHelper() {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: process.env,
+      env: {
+        ...process.env,
+        // 插件按需启动的助手：登录结束且空闲 5 分钟后自动退出，不长期占用端口和内存
+        MAGPIE_MAAS_HELPER_IDLE_MS: process.env.MAGPIE_MAAS_HELPER_IDLE_MS || "300000",
+      },
     })
     child.unref()
   } catch {
@@ -717,7 +727,7 @@ function loginStartHtml(state) {
       });
     }).catch(function (e) {
       if (finished) return;
-      st.textContent = "启动登录窗口失败（本机登录助手 127.0.0.1:${helperPort}）：" + e.message + "。请确认本机登录助手已启动，再点「重新打开登录窗口」。";
+      st.textContent = "启动登录窗口失败（本机登录助手 127.0.0.1:${helperPort}）：" + e.message + "。请回到 Magpie 重新点「浏览器登录」再试（本机助手由插件按需启动）。";
       again.disabled = false;
     });
     startPolling();

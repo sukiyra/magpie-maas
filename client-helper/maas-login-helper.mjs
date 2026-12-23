@@ -29,6 +29,12 @@ const LOGIN_URL = `${CONSOLE_BASE}/console/token-plan`
 const LOGIN_TIMEOUT_MS = 300000
 const HELPER_NAME = "magpie-maas-sukiyra-login-helper"
 const LOG_PATH = path.join(os.tmpdir(), `${HELPER_NAME}.log`)
+// 0 = 一直常驻（手动/云端运行）；插件按需启动时会传入空闲超时，用完后自动退出。
+const IDLE_EXIT_MS = (() => {
+  const n = Number(process.env.MAGPIE_MAAS_HELPER_IDLE_MS || 0)
+  return Number.isFinite(n) && n > 0 ? n : 0
+})()
+let lastActivityAt = Date.now()
 const ALLOWED_ORIGINS = new Set(
   String(process.env.MAGPIE_MAAS_ALLOWED_ORIGINS || "")
     .split(",").map((s) => s.trim()).filter(Boolean),
@@ -288,6 +294,7 @@ async function startJob(job) {
     } catch (err) {
       if (job.browserClosed || /浏览器.*(提前退出|窗口已关闭)/.test(err.message)) {
         log(`job ${job.state.slice(0, 8)}… window closed; ready to retry`)
+        lastActivityAt = Date.now()
         if (jobs.get(job.state) === job) jobs.delete(job.state)
       } else {
         log(`job ${job.state.slice(0, 8)}… error: ${err.message}`)
@@ -298,6 +305,7 @@ async function startJob(job) {
       killTree(proc)
       try { await sleep(1500); fs.rmSync(dir, { recursive: true, force: true }) } catch {}
       if (jobs.get(job.state) === job) jobs.delete(job.state)
+      lastActivityAt = Date.now()
     }
   })()
 }
@@ -323,6 +331,7 @@ function sendJson(res, status, obj) {
 }
 
 const server = http.createServer((req, res) => {
+  lastActivityAt = Date.now()
   const u = new URL(req.url || "/", "http://127.0.0.1")
   corsHeaders(req, res)
   if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return }
@@ -364,6 +373,20 @@ const server = http.createServer((req, res) => {
 server.listen(HELPER_PORT, "127.0.0.1", () => {
   log(`listening on 127.0.0.1:${HELPER_PORT}, pid=${process.pid}`)
 })
+
+if (IDLE_EXIT_MS > 0) {
+  const every = Math.max(250, Math.min(30000, Math.floor(IDLE_EXIT_MS / 4)))
+  const idleTimer = setInterval(() => {
+    if (jobs.size > 0) return
+    const idleFor = Date.now() - lastActivityAt
+    if (idleFor < IDLE_EXIT_MS) return
+    clearInterval(idleTimer)
+    log(`idle for ${Math.round(idleFor / 1000)}s; exiting`)
+    try { server.close() } catch {}
+    setTimeout(() => process.exit(0), 300)
+  }, every)
+  idleTimer.unref?.()
+}
 
 process.on("uncaughtException", (err) => { log(`uncaughtException: ${err.stack || err.message}`) })
 process.on("unhandledRejection", (err) => { log(`unhandledRejection: ${err?.stack || err}`) })
